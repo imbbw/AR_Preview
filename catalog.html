@@ -1,0 +1,203 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>AR Clothes Catalog</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- model-viewer web component -->
+    <script type="module" src="https://unpkg.com/@google/model-viewer/dist/model-viewer.min.js"></script>
+    <style>
+      :root {
+        --bg:#111; --panel:#1b1b1b; --text:#eee; --muted:#9aa3ad; --brand:#2c7be5;
+      }
+      * { box-sizing:border-box; }
+      body { margin:0; background:var(--bg); color:var(--text); font-family:system-ui, -apple-system, Segoe UI, Roboto, Inter, Arial, sans-serif; }
+      header { padding:12px 16px; display:flex; flex-wrap:wrap; gap:12px; align-items:center; background:#0f0f0f; border-bottom:1px solid #222; }
+      strong { font-weight:600; }
+      select { padding:8px 10px; border-radius:8px; border:1px solid #333; background:var(--panel); color:var(--text); min-width:240px; }
+      .thumb { display:flex; align-items:center; gap:8px; }
+      .thumb img { width:40px; height:40px; object-fit:cover; border-radius:8px; border:1px solid #333; }
+      model-viewer { width:100vw; height:calc(100vh - 64px); background:#222; }
+      #open-ar {
+        position:fixed; right:16px; bottom:16px; padding:12px 16px; border-radius:10px;
+        border:0; background:var(--brand); color:#fff; font-weight:600; cursor:pointer;
+        box-shadow:0 8px 24px rgba(44,123,229,0.35);
+      }
+      #open-ar[disabled] { opacity:0.5; cursor:not-allowed; }
+      .sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <strong>Choose item:</strong>
+      <select id="picker" aria-label="Choose SKU"></select>
+      <div id="thumb" class="thumb" aria-live="polite"></div>
+    </header>
+
+    <!-- Main 3D viewer -->
+    <model-viewer id="mv"
+      camera-controls
+      ar
+      ar-modes="scene-viewer quick-look webxr"
+      exposure="1.0"
+      shadow-intensity="0.2">
+      <span class="sr-only">3D garment preview</span>
+    </model-viewer>
+
+    <button id="open-ar">View in AR</button>
+
+    <script type="module">
+      // --------------------------
+      // Helpers
+      // --------------------------
+      const API = '/api/items';
+      const picker = document.getElementById('picker');
+      const mv = document.getElementById('mv');
+      const thumb = document.getElementById('thumb');
+      const btnAR = document.getElementById('open-ar');
+
+      const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+      const isAndroid = /Android/.test(navigator.userAgent);
+
+      const makeAbs = (url) => {
+        if (!url) return url;
+        // Absolute if starts with http(s)
+        if (/^https?:\/\//i.test(url)) return url;
+        // Root-absolute
+        if (url.startsWith('/')) return `${location.origin}${url}`;
+        // Relative to current page
+        const base = location.href.replace(/\/[^/]*$/, '/');
+        return new URL(url, base).toString();
+      };
+
+      const preferGlb = (url) => {
+        if (!url) return url;
+        return url.endsWith('.gltf') ? url.replace(/\.gltf$/i, '.glb') : url;
+      };
+
+      // Store current item state
+      let currentItem = null;
+
+      // --------------------------
+      // Data loading
+      // --------------------------
+      async function loadList() {
+        const res = await fetch(API, { credentials: 'same-origin' });
+        if (!res.ok) throw new Error('API error ' + res.status);
+        const items = await res.json();
+
+        if (!Array.isArray(items) || items.length === 0) {
+          throw new Error('No items returned from API');
+        }
+
+        picker.innerHTML = items.map(it => {
+          const model = preferGlb(it.model || '');
+          const usdz = it.usdz || '';
+          const thumb = it.thumbnail || '';
+          const label = [it.sku, it.name].filter(Boolean).join(' — ');
+          return `<option value="${it.sku}"
+                        data-model="${model}"
+                        data-thumb="${thumb}"
+                        data-usdz="${usdz}">${label}</option>`;
+        }).join('');
+
+        // Select first by default
+        const first = items[0];
+        setItem({
+          sku: first.sku,
+          model: preferGlb(first.model || ''),
+          thumbnail: first.thumbnail || '',
+          usdz: first.usdz || ''
+        });
+      }
+
+      // --------------------------
+      // Viewer + AR state update
+      // --------------------------
+      function setItem(it) {
+        currentItem = it;
+
+        // Absolute URLs so phone on ngrok does not hit 127.0.0.1
+        const modelAbs = makeAbs(it.model);
+        const thumbAbs = it.thumbnail ? makeAbs(it.thumbnail) : '';
+        const usdzAbs  = it.usdz ? makeAbs(it.usdz) : '';
+
+        // Update viewer
+        mv.src = modelAbs;
+        if (thumbAbs) {
+          mv.poster = thumbAbs;
+          thumb.innerHTML = `<img src="${thumbAbs}" alt="thumbnail"><span>${it.sku}</span>`;
+        } else {
+          mv.removeAttribute('poster');
+          thumb.innerHTML = `<span style="color:var(--muted)">${it.sku}</span>`;
+        }
+
+        // iOS Quick Look only when we actually have USDZ
+        if (usdzAbs) {
+          mv.setAttribute('ios-src', usdzAbs);
+        } else {
+          mv.removeAttribute('ios-src');
+        }
+
+        // AR button label and availability
+        if (isAndroid) {
+          btnAR.textContent = 'View in AR (Android)';
+          btnAR.disabled = !modelAbs;
+        } else if (isIOS) {
+          btnAR.textContent = usdzAbs ? 'View in AR (iOS)' : 'View in AR (iOS — unavailable)';
+          btnAR.disabled = !usdzAbs;
+        } else {
+          btnAR.textContent = 'View in AR';
+          // Desktop: keep enabled for testing Scene Viewer deep link
+          btnAR.disabled = !modelAbs;
+        }
+      }
+
+      picker.addEventListener('change', () => {
+        const opt = picker.options[picker.selectedIndex];
+        setItem({
+          sku: opt.value,
+          model: preferGlb(opt.getAttribute('data-model')),
+          thumbnail: opt.getAttribute('data-thumb'),
+          usdz: opt.getAttribute('data-usdz')
+        });
+      });
+
+      // --------------------------
+      // AR button action
+      // --------------------------
+      btnAR.addEventListener('click', () => {
+        if (!currentItem) return;
+
+        const modelAbs = makeAbs(currentItem.model);
+        const usdzAbs  = currentItem.usdz ? makeAbs(currentItem.usdz) : '';
+        const title = encodeURIComponent(currentItem.sku || 'Garment');
+
+        if (isIOS) {
+          if (!usdzAbs) return; // disabled already if missing
+          // Quick Look: must navigate directly to .usdz
+          const a = document.createElement('a');
+          a.setAttribute('rel', 'ar');
+          a.setAttribute('href', usdzAbs);
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          return;
+        }
+
+        // Android Scene Viewer via HTTPS (recommended).
+        // Use ar_preferred so users can still orbit in 3D if ARCore not available.
+        const sceneViewer = `https://arvr.google.com/scene-viewer/1.0?file=${encodeURIComponent(modelAbs)}&mode=ar_preferred&title=${title}`;
+        window.location.href = sceneViewer;
+      });
+
+      // --------------------------
+      // Initialise
+      // --------------------------
+      loadList().catch(err => {
+        console.error(err);
+        alert('Failed to load items. Check /api/items and console. ' + err.message);
+      });
+    </script>
+  </body>
+</html>
